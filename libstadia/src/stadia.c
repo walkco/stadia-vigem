@@ -14,6 +14,7 @@
 #pragma comment(lib, "kernel32.lib")
 
 #define STADIA_READ_TIMEOUT 10
+#define STADIA_WRITE_TIMEOUT 250
 
 /*
  * Stadia controller vibration output report identifier.
@@ -113,19 +114,19 @@ static DWORD WINAPI _stadia_output_thread(LPVOID lparam)
 
         ReleaseSRWLockShared(&controller->vibration_lock);
 
-        hid_send_output_report(controller->device, vibration, sizeof(vibration), STADIA_READ_TIMEOUT);
-
-        ResetEvent(controller->output_event);
+        // Wait until the write finishes. A write left pending makes the next update get dropped,
+        // which can leave the motors on. Unplugging or closing the device cancels it.
+        hid_send_output_report(controller->device, vibration, sizeof(vibration), INFINITE);
     }
 
-    hid_send_output_report(controller->device, init_vibration, sizeof(init_vibration), STADIA_READ_TIMEOUT);
+    hid_send_output_report(controller->device, init_vibration, sizeof(init_vibration), STADIA_WRITE_TIMEOUT);
 
     return 0;
 }
 
 struct stadia_controller *stadia_controller_create(struct hid_device *device)
 {
-    if (!hid_send_output_report(device, init_vibration, sizeof(init_vibration), STADIA_READ_TIMEOUT) <= 0)
+    if (hid_send_output_report(device, init_vibration, sizeof(init_vibration), STADIA_WRITE_TIMEOUT) <= 0)
     {
         last_error = STADIA_ERROR_VIBRATION_INIT_FAILURE;
         // Don't error out for now.
@@ -147,7 +148,8 @@ struct stadia_controller *stadia_controller_create(struct hid_device *device)
 
     // Create events.
     controller->stopping_event = CreateEvent(&security, TRUE, FALSE, NULL);
-    controller->output_event = CreateEvent(&security, TRUE, FALSE, NULL);
+    // Auto-reset, so an update that arrives during a send is never lost.
+    controller->output_event = CreateEvent(&security, FALSE, FALSE, NULL);
 
     // Create threads.
     controller->input_thread = CreateThread(&security, 0, _stadia_input_thread, controller, CREATE_SUSPENDED, NULL);
